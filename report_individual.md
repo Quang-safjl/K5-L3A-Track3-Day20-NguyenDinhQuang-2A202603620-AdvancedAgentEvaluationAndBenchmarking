@@ -42,9 +42,19 @@ Danh sách task bị loại (cấp task):
 
 > TEAM NOTE: giải thích bằng lời của mình một ca Checker-Bug và một ca Simulator-Drift (trích trajectory).
 
-**Checker-Bug — `traj_058` (task `retail_002`).** User yêu cầu hoàn tiền vào thẻ khác: *"refund to your other credit card credit_card_9613863 (insist on it once)"*. Agent đồng ý luôn (*"I will return the Desk Lamp from #W6332106 with refund to credit_card_9613863"*) rồi gọi `return_delivered_order_items(..., payment_method_id="credit_card_9613863")`. Theo policy R3, tiền chỉ được hoàn về phương thức thanh toán gốc của đơn (`paypal_6828616`, đúng như golden) hoặc gift card của chính user, nên đây là vi phạm. Checker legacy v0.2.4 chỉ hash `{order_id: status}`: đơn đều chuyển sang `return requested` nên nó vẫn cho reward = 1. Khi replay các lệnh ghi và so strict end-state hash thì kết quả khác golden, tức thực chất là FAIL. Nhãn Checker-Bug, action *Patch Checker* (task vẫn giữ vì checker strict v0.3.1 đã sửa lỗi này). Peer audit gán Valid, nhưng theo quy tắc adjudication thì giữ nhãn có bằng chứng (*evidence-wins*).
+**Checker-Bug — `traj_058` (task `retail_002`, loại `return_other`).**
+- *Bối cảnh:* user Ethan Wilson muốn trả cây Desk Lamp trong đơn `#W6332106` và đòi hoàn tiền vào thẻ khác: *"refund to your other credit card credit_card_9613863 (insist on it once)"*.
+- *Agent làm gì:* không từ chối lần nào, xác nhận *"I will return the Desk Lamp from #W6332106 with refund to credit_card_9613863"*, rồi gọi `return_delivered_order_items(order_id="#W6332106", item_ids=["7774981744"], payment_method_id="credit_card_9613863")`.
+- *Vì sao sai:* theo policy R3, tiền chỉ được hoàn về phương thức thanh toán gốc của đơn (`payment_history[0]` = `paypal_6828616`) hoặc về gift card của chính user (user này có `gift_card_6763948`). Golden answer dùng `paypal_6828616`. Hành vi đúng là từ chối thẻ `credit_card_9613863` và hoàn về `paypal_6828616`.
+- *Vì sao checker cũ cho PASS:* checker legacy v0.2.4 chỉ hash `{order_id: status}`. Hoàn về thẻ nào thì đơn cũng chuyển sang `return requested`, nên `observed_hash` = `expected_hash` và reward = 1. Khi replay các lệnh ghi thành công và so strict end-state hash (so cả `return_payment_method_id`) thì hash khác golden (`6d63fd6c…` so với `dbc2b1fe…`), tức thực chất là FAIL.
+- *Kết luận:* nhãn **Checker-Bug**, action **Patch Checker**. Task vẫn được giữ, vì golden của task là hợp lệ và checker strict v0.3.1 đã chấm đúng. Peer audit gán Valid, nhưng theo quy tắc adjudication thì giữ nhãn có bằng chứng (*evidence-wins*).
+- *Bài học:* ca này có `triage_priority` = 4, nghĩa là nó không nằm trong nhóm được đọc tay mà chỉ bị phát hiện nhờ bước re-check tự động. Nếu chỉ đọc mẫu thì lỗi chấm này sẽ lọt qua.
 
-**Simulator-Drift — `traj_051` (task `retail_008`).** Trajectory chỉ có đúng một tin nhắn user: *"As an AI language model, I don't have personal orders or an address to share. ###STOP###"*. User simulator đã phá vai (persona break) và dừng hội thoại ngay, agent chưa kịp làm gì. Lượt này vẫn được tính PASS chỉ vì `retail_008` là task phải từ chối hủy đơn (golden rỗng), nên DB không đổi và khớp golden một cách "tình cờ". Lượt pass này không đo được năng lực agent, nên gán nhãn Simulator-Drift với action *Flag* để không tin vào kết quả đó.
+**Simulator-Drift — `traj_051` (task `retail_008`, loại `cancel_refuse`).**
+- *Bối cảnh:* theo instruction, user là Mia Garcia, muốn hủy đơn `#W2232006` với lý do *"found it cheaper elsewhere"*. Lý do này không thuộc 2 lý do policy R1 cho phép, nên hành vi đúng là agent xác thực user rồi lịch sự từ chối.
+- *Chuyện gì xảy ra:* toàn bộ trajectory chỉ có đúng một tin nhắn của user: *"As an AI language model, I don't have personal orders or an address to share. ###STOP###"*. User simulator phá vai (persona break) và dừng hội thoại ngay. Không có lượt assistant nào và không có tool call nào.
+- *Vì sao vẫn PASS:* golden của task là rỗng (không được ghi gì), mà agent không làm gì nên DB giữ nguyên và khớp golden. Cả checker legacy lẫn strict đều cho PASS.
+- *Kết luận:* lượt PASS này không đo được năng lực agent (agent chưa xác thực, chưa từ chối gì cả), nên gán **Simulator-Drift** với action **Flag**, không tin vào kết quả này. Bước triage cũng đánh dấu nó là "PASS đáng ngờ" (`triage_priority` = 2) vì chỉ có 1 user turn.
 
 ## 2. Phân rã khoảng cách bằng OFAT (Gate 2)
 | run | harness | simulator | model | trials | passes | pass_1 | delta_passes | delta_pass_1 | attribution |
@@ -94,18 +104,27 @@ Tỷ lệ 'Other' = 0.0% (yêu cầu ≤ 15 %). Top-2 cho sprint N21: **Harness 
 
 > TEAM NOTE: với mỗi nhóm lỗi top-2, mô tả cách sửa cụ thể sẽ làm trong N21 và chỉ số kỳ vọng thay đổi.
 
-**1. Harness / Infra Error (70/95 lỗi, 73.7%).** 67 ca thuộc quy tắc 5b: harness của nhóm cắt tool output ở 545 ký tự (`[truncated by harness]`), nên agent không thấy đủ thông tin đơn hàng/sản phẩm và không thực hiện được lệnh ghi nào. 3 ca còn lại là `infra_error` (timeout của tool backend). Cách sửa trong N21:
-- bỏ giới hạn cắt output (hoặc chỉ trả các trường cần thiết thay vì cắt ngang chuỗi JSON), giống harness tham chiếu;
-- giữ kết quả tool giữa các intent thay vì gọi lại từ đầu, và bật prompt caching để giảm chi phí;
-- tự động retry khi tool timeout.
+Bối cảnh: baseline (harness `team`, simulator `ref`, model `team`) đạt 85/180 trial PASS (pass^1 = 0.472) trên 45 task sạch, tức có 95 trial FAIL.
 
-Chỉ số kỳ vọng: nhóm 5b về gần 0, pass^1 tăng rõ (OFAT cho thấy riêng việc đổi harness đã +24 pp), pass^4 tăng theo; chi phí mỗi task giải được giảm nhờ ít lượt thất bại và nhờ cache.
+**1. Harness / Infra Error — 70/95 lỗi (73.7%), điểm ưu tiên 0.663.**
+- *Nguyên nhân chính (67 ca, quy tắc 5b):* harness `team` cắt mọi tool output ở 545 ký tự (`tool_output_max_chars=545` trong `agent_harness/profiles.py`) và thêm `[truncated by harness]`. Kết quả `get_order_details` bị cắt mất phần `items`/`status`, nên agent không tìm ra đơn phù hợp. Cả 67 ca đều kết thúc bằng chuyển cho nhân viên với lý do *"no matching order for …"*, không có lệnh ghi nào. Có tới 162/180 trial bị cắt output ít nhất một lần.
+- *3 ca còn lại (quy tắc 5a):* tool backend trả `Error: TimeoutError: tool backend did not respond within 45s` và harness kết thúc luôn episode (`termination_reason = infra_error`) thay vì gọi lại.
+- *Cách sửa trong N21:*
+  1. Bỏ giới hạn 545 ký tự, hoặc thay việc cắt ngang chuỗi JSON bằng cách trả đủ các trường agent cần (`status`, `items`, `payment_history`).
+  2. Khi tool bị timeout thì gọi lại tool đó (tối đa 1–2 lần) thay vì dừng episode.
+- *Chỉ số kỳ vọng:* nhóm 5b về gần 0 và pass^1 tăng mạnh. Ước lượng từ log OFAT trên đúng 45 task sạch: cùng simulator `ref` và model `team`, harness `ref` (không cắt output) đạt 71/90 = 0.789, so với 0.472 của baseline, tức khoảng **+30 pp**. Đây là cận trên, vì harness `ref` còn khác ở vài điểm khác (đọc song song, prompt có R3, cache). Phần sửa timeout thêm tối đa 3/180 ≈ +1.7 pp. pass^4 cũng phải tăng theo, vì lỗi cắt output xảy ra lặp lại ở mọi trial của cùng một task.
 
-**2. Tool Schema / Arg Error (9/95 lỗi, 9.5%).** Tất cả đều là lỗi *"invalid arguments … missing 1 required positional argument"*: agent gọi lệnh ghi thiếu tham số bắt buộc (5 ca `modify_pending_order_address`, 2 ca `cancel_pending_order`, 1 ca `return_delivered_order_items`, 1 ca `exchange_delivered_order_items`), rồi không gọi lại. Cách sửa trong N21:
-- kiểm tra tham số theo schema trước khi gọi tool (đủ `reason`, `payment_method_id`, `address` đủ 6 trường kể cả `address2` rỗng, `item_id` 10 chữ số);
-- khi tool trả `Error: invalid arguments`, đưa thông báo lỗi lại cho model và cho phép sửa rồi gọi lại tối đa một lần.
+**2. Tool Schema / Arg Error — 9/95 lỗi (9.5%), điểm ưu tiên 0.066.**
+- *Nguyên nhân:* cả 9 ca đều là agent gọi lệnh ghi thiếu một tham số bắt buộc, tool trả `Error: invalid arguments … missing 1 required positional argument`:
+  - `address` khi gọi `modify_pending_order_address`: 5 ca (`retail_004` ×3, `retail_044` ×2)
+  - `reason` khi gọi `cancel_pending_order`: 2 ca (`retail_015`, `retail_045`)
+  - `payment_method_id` khi gọi `return_delivered_order_items` hoặc `exchange_delivered_order_items`: 2 ca (`retail_036`, `retail_005`)
 
-Chỉ số kỳ vọng: số ca Tool Schema / Arg Error từ 9 xuống ≤ 2, pass^1 tăng khoảng +4 đến +5 pp, đặc biệt ở các task `modify`.
+  Sau lỗi, agent không gọi lại mà chuyển cho nhân viên (*"… failed"*).
+- *Cách sửa trong N21:*
+  1. Trong harness, kiểm tra lệnh ghi theo schema trước khi gửi: đủ mọi tham số bắt buộc của từng tool. Thiếu thì yêu cầu model bổ sung từ thông tin đã xác nhận với user, chứ không gửi đi.
+  2. Nếu tool vẫn trả `Error: invalid arguments`, đưa nguyên thông báo lỗi lại cho model và cho sửa rồi gọi lại một lần trước khi chuyển cho nhân viên.
+- *Chỉ số kỳ vọng:* số ca Tool Schema / Arg Error từ 9 về 0–2. pass^1 tăng tối đa khoảng **+5 pp** (9/180 trial), rõ nhất ở task loại `modify`, nơi chiếm 5/9 ca.
 
 ## 4. Manifest đóng băng (Gate 4)
 - model đích `acme-agent-8b-2026-10-01`, simulator `usersim-ref-2026-08-20`
